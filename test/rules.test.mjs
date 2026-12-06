@@ -184,3 +184,42 @@ test('supports up to 8 players, each with a distinct color and token', async () 
   assert.deepEqual(clientColors, game.players.map((player) => player.color));
   assert.equal(Number(client.match(/const MAX_PLAYERS = (\d+)/)[1]), MAX_PLAYERS);
 });
+
+test('deed IDs must be real deeds: object keys like __proto__ are refused', () => {
+  const game = makeGame();
+  const [ana, ben] = game.players;
+  const revision = game.revision;
+  for (const propertyId of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 7, null]) {
+    for (const type of ['buy', 'mortgage', 'unmortgage', 'building']) {
+      assert.throws(() => act(game, { type, playerId: ana.id, propertyId, direction: 'buy' }), /Property not found/);
+    }
+    assert.throws(() => act(game, { type: 'rent', payerId: ben.id, propertyId }), /Property not found/);
+    assert.throws(() => act(game, { type: 'trade', firstPlayerId: ana.id, secondPlayerId: ben.id, firstPropertyIds: [propertyId] }), /Property not found/);
+  }
+  assert.equal(({}).ownerId, undefined, 'Object.prototype untouched');
+  assert.equal(game.revision, revision);
+  assert.deepEqual(game.players.map((player) => player.balance), [1500, 1500]);
+});
+
+test('trade sides must be lists of deeds', () => {
+  const game = makeGame();
+  const [ana, ben] = game.players;
+  for (const firstPropertyIds of ['boardwalk', { 0: 'boardwalk' }, 5]) {
+    assert.throws(() => act(game, { type: 'trade', firstPlayerId: ana.id, secondPlayerId: ben.id, firstPropertyIds }), /Choose the deeds/);
+  }
+  assert.throws(() => act(game, { type: 'trade', firstPlayerId: ana.id, secondPlayerId: ben.id, secondPropertyIds: 'x' }), /Choose the deeds/);
+});
+
+test('transfer payment types are transfer, tax or fee; labels are trimmed', () => {
+  const game = makeGame();
+  const [ana] = game.players;
+  act(game, { type: 'transfer', fromId: ana.id, toId: 'bank', amount: 10, category: 'tax', label: 'y'.repeat(300) });
+  assert.equal(game.transactions[0].type, 'tax');
+  assert.equal(game.transactions[0].label.length, 80);
+  for (const category of ['end', 'undo', 'system', 'trade', 'rent', 'bankrupt', {}]) {
+    assert.throws(() => act(game, { type: 'transfer', fromId: ana.id, toId: 'bank', amount: 10, category }), /payment type/);
+  }
+  act(game, { type: 'transfer', fromId: ana.id, toId: 'bank', amount: 10, category: '', label: '   ' });
+  assert.equal(game.transactions[0].type, 'transfer');
+  assert.equal(game.transactions[0].label, 'Ana paid Bank');
+});
