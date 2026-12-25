@@ -230,7 +230,7 @@ Until `AZURE_CLIENT_ID` exists, pushes to `main` build and test but skip deploym
 
 The deploy workflow serves the app at `https://monobank.divviq.app` (override with the repository variable `CUSTOM_DOMAIN`, or set it to `none` to disable). On each deploy it:
 
-1. Creates/updates two DNS records in Cloudflare: `CNAME monobank → <app>.<environment>.azurecontainerapps.io` (**DNS only**, grey cloud) and `TXT asuid.monobank → <Container Apps verification ID>`.
+1. Checks two public DNS records, and creates or updates them in Cloudflare only when they are missing or wrong: `CNAME monobank → <app>.<environment>.azurecontainerapps.io` (**DNS only**, grey cloud) and `TXT asuid.monobank → <Container Apps verification ID>`.
 2. Attaches the hostname to the container app and, on first run, has Azure issue a free **managed TLS certificate** and bind it. Later deploys reuse that certificate; Azure renews it automatically.
 
 Keep the record **DNS only**. Azure validates and renews the managed certificate through the CNAME, which fails if Cloudflare proxies it.
