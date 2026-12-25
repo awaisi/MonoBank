@@ -144,23 +144,30 @@ jobs:
           if [ -z "$CUSTOM_DOMAIN" ] || [ "$CUSTOM_DOMAIN" = "none" ]; then
             echo "domain=" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ZONE_ID" ]; then
-            echo "::warning::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ZONE_ID secrets are not set; skipping custom domain $CUSTOM_DOMAIN."
-            echo "domain=" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          infra/cloudflare-dns.sh CNAME "$CUSTOM_DOMAIN" "$APP_FQDN"
-          infra/cloudflare-dns.sh TXT "asuid.$CUSTOM_DOMAIN" "$VERIFICATION_ID"
-
-          echo "Waiting for public DNS..."
-          for i in $(seq 1 30); do
+          dns_ready() {
+            local cname txt
             cname=$(dig +short CNAME "$CUSTOM_DOMAIN" @1.1.1.1 | sed 's/\.$//')
             txt=$(dig +short TXT "asuid.$CUSTOM_DOMAIN" @1.1.1.1 | tr -d '"')
-            if [ "$cname" = "$APP_FQDN" ] && [ "$txt" = "$VERIFICATION_ID" ]; then
-              echo "DNS ready"; break
-            fi
-            [ "$i" -eq 30 ] && { echo "DNS records did not propagate" >&2; exit 1; }
-            sleep 10
-          done
+            [ "$cname" = "$APP_FQDN" ] && [ "$txt" = "$VERIFICATION_ID" ]
+          }
+
+          # Cloudflare is only needed when the records are missing or wrong, so an
+          # expired token can't block an ordinary deploy.
+          if dns_ready; then
+            echo "DNS is already correct"
+          elif [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ZONE_ID" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ZONE_ID secrets are not set; skipping custom domain $CUSTOM_DOMAIN."
+            echo "domain=" >> "$GITHUB_OUTPUT"; exit 0
+          else
+            infra/cloudflare-dns.sh CNAME "$CUSTOM_DOMAIN" "$APP_FQDN"
+            infra/cloudflare-dns.sh TXT "asuid.$CUSTOM_DOMAIN" "$VERIFICATION_ID"
+            echo "Waiting for public DNS..."
+            for i in $(seq 1 30); do
+              if dns_ready; then echo "DNS ready"; break; fi
+              [ "$i" -eq 30 ] && { echo "DNS records did not propagate" >&2; exit 1; }
+              sleep 10
+            done
+          fi
 
           cert_id=$(az containerapp env certificate list -g "$RG" -n "$ENV_NAME" \
             --managed-certificates-only \
