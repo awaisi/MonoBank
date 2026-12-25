@@ -39,7 +39,7 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::AZURE_CLIENT_ID is not set; deployment will be skipped. Run the 'Bootstrap Azure (one-time)' workflow first."
+            echo "::warning::AZURE_CLIENT_ID is not set; deployment will be skipped. See 'One-time Azure/GitHub setup' in the README."
           fi
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -74,8 +74,19 @@ jobs:
     environment:
       name: production
       url: ${{ steps.domain.outputs.domain && format('https://{0}', steps.domain.outputs.domain) || steps.app.outputs.webAppUrl }}
+    env:
+      # The image registry is shared with other apps. Both are variables on the production environment.
+      SHARED_RESOURCE_GROUP: ${{ vars.SHARED_RESOURCE_GROUP }}
+      SHARED_ACR_NAME: ${{ vars.SHARED_ACR_NAME }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check the shared registry settings
+        run: |
+          if [ -z "$SHARED_RESOURCE_GROUP" ] || [ -z "$SHARED_ACR_NAME" ]; then
+            echo "::error::Set the variables SHARED_RESOURCE_GROUP and SHARED_ACR_NAME on the production environment."
+            exit 1
+          fi
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -89,7 +100,7 @@ jobs:
 
       - name: Register resource providers
         run: |
-          for ns in Microsoft.App Microsoft.ContainerRegistry Microsoft.OperationalInsights; do
+          for ns in Microsoft.App Microsoft.OperationalInsights; do
             az provider register --namespace "$ns" --wait
           done
 
@@ -102,20 +113,19 @@ jobs:
             --location "$AZURE_LOCATION" \
             --template-file infra/main.bicep \
             --parameters location="$AZURE_LOCATION" deployApp=false \
+                         sharedResourceGroup="$SHARED_RESOURCE_GROUP" sharedRegistryName="$SHARED_ACR_NAME" \
             --query properties.outputs -o json)
-          for key in resourceGroupName registryName registryLoginServer appName \
+          for key in resourceGroupName appName \
                      environmentName environmentDefaultDomain customDomainVerificationId; do
             echo "$key=$(jq -r ".$key.value" <<<"$out")" >> "$GITHUB_OUTPUT"
           done
 
       - name: Build and push image
         id: image
-        env:
-          REGISTRY: ${{ steps.infra.outputs.registryLoginServer }}
         run: |
           set -euo pipefail
-          az acr login --name "${{ steps.infra.outputs.registryName }}"
-          image="$REGISTRY/monobank:${GITHUB_SHA}"
+          az acr login --name "$SHARED_ACR_NAME"
+          image="${SHARED_ACR_NAME}.azurecr.io/monobank:${GITHUB_SHA}"
           docker build -t "$image" .
           docker push "$image"
           echo "image=$image" >> "$GITHUB_OUTPUT"
@@ -192,6 +202,7 @@ jobs:
             --location "$AZURE_LOCATION" \
             --template-file infra/main.bicep \
             --parameters location="$AZURE_LOCATION" deployApp=true containerImage="$IMAGE" \
+                         sharedResourceGroup="$SHARED_RESOURCE_GROUP" sharedRegistryName="$SHARED_ACR_NAME" \
                          customDomain="$DOMAIN" customDomainCertificateId="$CERT_ID" adminToken="$ADMIN_TOKEN" \
             --query properties.outputs -o json)
           url=$(jq -r .webAppUrl.value <<<"$out")

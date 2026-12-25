@@ -1,5 +1,8 @@
 param location string
-param registryName string
+param registryLoginServer string
+
+@description('Resource ID of the managed identity that may pull images from the registry.')
+param pullIdentityId string
 param storageAccountName string
 param environmentName string
 param logAnalyticsName string
@@ -56,21 +59,6 @@ resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
     workspaceCapping: {
       dailyQuotaGb: 1
     }
-  }
-}
-
-// Basic tier. The admin user lets the container app pull images without a
-// role assignment, which the Contributor-only deployment identity cannot create.
-resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
-  name: registryName
-  location: location
-  tags: tags
-  sku: {
-    name: 'Basic'
-  }
-  properties: {
-    adminUserEnabled: true
-    publicNetworkAccess: 'Enabled'
   }
 }
 
@@ -153,6 +141,13 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
   name: appName
   location: location
   tags: tags
+  // Pulls images without a stored registry password.
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${pullIdentityId}': {}
+    }
+  }
   properties: {
     environmentId: environment.id
     workloadProfileName: 'Consumption'
@@ -165,17 +160,11 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
         allowInsecure: false
         customDomains: customDomains
       }
-      secrets: concat([
-        {
-          name: 'registry-password'
-          value: registry.listCredentials().passwords[0].value
-        }
-      ], adminSecrets)
+      secrets: adminSecrets
       registries: [
         {
-          server: registry.properties.loginServer
-          username: registry.listCredentials().username
-          passwordSecretRef: 'registry-password'
+          server: registryLoginServer
+          identity: pullIdentityId
         }
       ]
     }
@@ -231,9 +220,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (deployApp) {
   }
 }
 
-output registryName string = registry.name
 output storageAccountName string = storage.name
-output registryLoginServer string = registry.properties.loginServer
 output appName string = appName
 output environmentName string = environment.name
 output environmentDefaultDomain string = environment.properties.defaultDomain

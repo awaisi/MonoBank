@@ -49,8 +49,8 @@ Run `npm run check && npm test` before every commit, and `npm run e2e` for any U
 | `e2e/ui.e2e.mjs` | Browser end-to-end test of the main flows; not part of `npm test`. |
 | `docs/FEATURE_PLAN.md` | Prioritized backlog and shipped features. |
 | `Dockerfile` | Production image (Node 22 Alpine, runs as `node`). |
-| `infra/` | Bicep (Azure Container Apps), bootstrap and Cloudflare DNS scripts. |
-| `.github/workflows/` | `azure-deploy.yml` (every push to `main`), `azure-bootstrap.yml` (one-time, manual), `azure-backup.yml` (daily share snapshots, 14-day retention), `azure-restore.yml` (manual: list snapshots, restore one game). |
+| `infra/` | Bicep (Azure Container Apps) and the Cloudflare DNS script. |
+| `.github/workflows/` | `azure-deploy.yml` (every push to `main`), `azure-backup.yml` (daily share snapshots, 14-day retention), `azure-restore.yml` (manual: list snapshots, restore one game). |
 
 ### Game model rules
 
@@ -107,13 +107,12 @@ Run `npm run check && npm test` before every commit, and `npm run e2e` for any U
 ## Deployment
 
 - Pull requests to `main` run the build job of `azure-deploy.yml` only (check, unit tests, `coverage:check`, Playwright e2e with `E2E_REQUIRED=1`, Docker build); it never deploys from a PR. Playwright (pinned version) is installed in `$RUNNER_TEMP` and found through `NODE_PATH`, so the repo keeps zero dependencies.
-- Pushing to `main` runs `azure-deploy.yml`: check + test + coverage gate + e2e → provision shared infra → build/push image to ACR (tagged with the commit SHA) → deploy the container app → keep Cloudflare DNS and the managed certificate for `monobank.divviq.app` → verify `/health` on both URLs.
+- Pushing to `main` runs `azure-deploy.yml`: check + test + coverage gate + e2e → provision infra → build/push image to the shared registry (tagged with the commit SHA) → deploy the container app → keep Cloudflare DNS and the managed certificate for `monobank.divviq.app` → verify `/health` on both URLs.
 - Hosting is **Azure Container Apps** with exactly one always-on replica (`minReplicas = maxReplicas = 1`). The subscription has **no App Service quota**; do not reintroduce App Service.
 - **Durable storage** is an Azure Files share (`games`) in storage account `mbst<suffix>`, registered on the environment as storage `games` (account key via Bicep `listKeys`) and mounted at `/data` with `uid=1000,gid=1000` so the `node` user can write. The app gets `DATA_DIR=/data` and `TRUST_PROXY=1`.
 - The deploy creates a **persistence probe** game before rolling out and fails unless the new revision reports `storage: file` and the probe game still exists afterwards. Do not remove this check.
-- Azure auth is OIDC (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`). The deploy identity has **Contributor only**: it cannot create role assignments, which is why ACR uses its admin user for pulls.
+- Azure auth is OIDC (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`). The deploy identity has **Contributor only**: it cannot create role assignments. The registry is shared with other apps (`SHARED_ACR_NAME` and `SHARED_RESOURCE_GROUP`, variables on the `production` environment), and the app pulls from it with the managed identity `id-divviq-pull`. Don't add a registry of its own or a registry password.
 - The Cloudflare `monobank` CNAME must stay **DNS only**; Azure renews the managed certificate through it.
-- `infra/bootstrap-azure.sh` / the bootstrap workflow are one-time setup and need the `BOOTSTRAP_*` secrets, which may have been deleted. Do not depend on them for routine deploys.
 - **Backups:** `azure-backup.yml` (daily at 09:23 UTC and on demand) snapshots the `games` share with `az storage share-rm snapshot` and prunes snapshots older than `KEEP_DAYS` (14). It uses management-plane commands only, because the deploy identity is Contributor. `azure-restore.yml` (manual) lists snapshots or restores one game: it validates the inputs (16-hex game ID, a snapshot time, the typed `RESTORE`), snapshots the current state first, downloads the file from the snapshot, checks it is a valid game with that ID, bumps `updatedAt` (so retention doesn't delete it again), uploads it, recreates `watch-<viewToken>.json`, restarts the latest revision (memory may hold an older copy; `store.flush()` only awaits in-flight writes, so a restart doesn't overwrite the restored file) and checks `GET /api/games/:id`. Both jobs use `environment: production`, because the OIDC federated credential is issued for that environment, and mask game IDs and keys in logs. Keep both workflows in sync with the storage layout (`<id>.json`, `watch-<token>.json`) if it changes.
 - **Admin token:** the optional `ADMIN_TOKEN` GitHub secret reaches the deploy step's `env` from `secrets.*` (masked), goes to Bicep as the `@secure()` `adminToken` parameter, and becomes the Container Apps secret `admin-token` referenced by the `ADMIN_TOKEN` env var. Empty means no secret and no admin page.
 
