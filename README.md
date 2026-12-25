@@ -82,7 +82,7 @@ docker build -t monobank .
 docker run -p 3000:3000 monobank
 ```
 
-Contributor and coding-agent guidance (architecture, conventions, deployment constraints) lives in [`CLAUDE.md`](CLAUDE.md). The prioritized backlog is in [`docs/FEATURE_PLAN.md`](docs/FEATURE_PLAN.md).
+Contributor and coding-agent guidance (architecture, conventions, deployment constraints) lives in [`AGENTS.md`](AGENTS.md). The prioritized backlog is in [`docs/FEATURE_PLAN.md`](docs/FEATURE_PLAN.md).
 
 ## Testing
 
