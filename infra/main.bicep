@@ -9,7 +9,7 @@ param location string = 'westus2'
 @description('Base name used in resource names. A deterministic suffix is added where global uniqueness is required.')
 param baseName string = 'monobank'
 
-@description('Deploy the container app itself. Set false to create only the shared infrastructure (registry, environment) before the first image exists.')
+@description('Deploy the container app itself. Set false to create only the supporting infrastructure (environment, storage) before the first image exists.')
 param deployApp bool = false
 
 @description('Full container image reference, e.g. myregistry.azurecr.io/monobank:sha. Required when deployApp is true.')
@@ -25,6 +25,15 @@ param customDomainCertificateId string = ''
 @description('Optional admin token (24+ characters) for the /admin usage page. Empty keeps the admin page disabled. Passed from the ADMIN_TOKEN GitHub secret.')
 param adminToken string = ''
 
+@description('Resource group of the image registry this app shares with others.')
+param sharedResourceGroup string
+
+@description('Name of the shared image registry.')
+param sharedRegistryName string
+
+@description('Managed identity in the shared resource group that may pull images.')
+param pullIdentityName string = 'id-divviq-pull'
+
 var suffix = uniqueString(subscription().id, environmentName, baseName)
 var resourceGroupName = 'rg-${baseName}-${environmentName}'
 
@@ -38,12 +47,18 @@ resource resourceGroup 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   }
 }
 
+resource pullIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = {
+  name: pullIdentityName
+  scope: az.resourceGroup(sharedResourceGroup)
+}
+
 module containerApps 'containerapps.bicep' = {
   name: 'monobank-containerapps'
   scope: resourceGroup
   params: {
     location: location
-    registryName: toLower('${baseName}${suffix}')
+    registryLoginServer: toLower('${sharedRegistryName}${az.environment().suffixes.acrLoginServer}')
+    pullIdentityId: pullIdentity.id
     storageAccountName: toLower('mbst${suffix}')
     environmentName: 'cae-${baseName}-${environmentName}'
     logAnalyticsName: 'log-${baseName}-${environmentName}'
@@ -57,8 +72,6 @@ module containerApps 'containerapps.bicep' = {
 }
 
 output resourceGroupName string = resourceGroup.name
-output registryName string = containerApps.outputs.registryName
-output registryLoginServer string = containerApps.outputs.registryLoginServer
 output appName string = containerApps.outputs.appName
 output webAppUrl string = containerApps.outputs.appUrl
 output environmentName string = containerApps.outputs.environmentName

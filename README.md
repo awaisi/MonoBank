@@ -203,56 +203,28 @@ A private dashboard at **`/admin`** shows how MonoBank is used, to help decide w
 
 ## Azure architecture
 
-- **Hosting:** Azure Container Apps (Consumption) running the `Dockerfile` image (Node.js 22 on Alpine). Exactly **one always-on replica** (0.25 vCPU, 0.5 GiB), because games live in process memory. Images are stored in Azure Container Registry (Basic); logs go to a Log Analytics workspace (30-day retention, 1 GB/day cap). Game files live on an **Azure Files** share (Standard LRS storage account, 5 GiB share, 7-day soft delete) mounted at `/data`.
+- **Hosting:** Azure Container Apps (Consumption) running the `Dockerfile` image (Node.js 22 on Alpine). Exactly **one always-on replica** (0.25 vCPU, 0.5 GiB), because games live in process memory. Images are stored in an Azure Container Registry shared with other apps, and pulled with a managed identity, so no registry password is stored; logs go to a Log Analytics workspace (30-day retention, 1 GB/day cap). Game files live on an **Azure Files** share (Standard LRS storage account, 5 GiB share, 7-day soft delete) mounted at `/data`.
 - **Infrastructure:** subscription-scoped Bicep in `infra/`
 - **Delivery:** GitHub Actions (`.github/workflows/azure-deploy.yml`) with Microsoft Entra workload identity federation (OIDC); no publish profile or long-lived Azure password
 - **Validation:** syntax checks, Node test suite, deployment, then `/health` verification
-- **Cost:** billable. The always-on replica uses more than the Container Apps monthly free grant, Azure Container Registry Basic is billed daily, and the game file share adds a few cents. Expect a few dollars to roughly $15 a month in total. Check the Azure pricing calculator for your region. Region defaults to `westus2`; override it with the repository variable `AZURE_LOCATION` (*Settings → Secrets and variables → Actions → Variables*).
+- **Cost:** billable. The always-on replica uses more than the Container Apps monthly free grant, and the game file share adds a few cents. The registry is shared. Expect a few dollars to roughly $15 a month in total. Check the Azure pricing calculator for your region. Region defaults to `westus2`; override it with the repository variable `AZURE_LOCATION` (*Settings → Secrets and variables → Actions → Variables*).
 - **Why not App Service:** new and trial subscriptions often have 0 App Service quota (`SubscriptionIsOverQuotaForSku`); Container Apps uses separate quota. If you change `AZURE_LOCATION` after `rg-monobank-prod` exists in another region, delete that resource group first.
 
-### One-time Azure/GitHub trust setup
+### One-time Azure/GitHub setup
 
-The deploy workflow signs in to Azure with OIDC using three repository secrets: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. Until they exist, pushes to `main` build and test but skip deployment. Create them with **either** option below.
+The live app is already set up. To deploy your own copy you need:
 
-#### Option A: GitHub Actions bootstrap workflow (no local tools)
+1. **A deploy identity:** a Microsoft Entra app registration with **Contributor** on the subscription and a federated credential for this repository's `production` environment (`repo:<owner>/<repo>:environment:production`). It needs no password.
+2. **A shared image registry:** an Azure Container Registry, and in the same resource group a managed identity named `id-divviq-pull` that has the **AcrPull** role on it. Pass `pullIdentityName` to `infra/main.bicep` to use another name.
+3. **Settings on the `production` environment** (*Settings → Environments*):
 
-1. **Create a bootstrap service principal** in the Azure portal: *Microsoft Entra ID → App registrations → New registration* (e.g. `monobank-bootstrap`), then *Certificates & secrets → New client secret*.
-2. **Grant it rights:**
-   - On the subscription (*Subscriptions → Access control (IAM)*): **Owner**, or **Contributor** + **Role Based Access Control Administrator**. It needs to assign roles and deploy resources.
-   - In Microsoft Graph (*API permissions → Add → Microsoft Graph → Application permissions*): **Application.ReadWrite.OwnedBy**, then **Grant admin consent**. If your tenant blocks that, assign the Entra role **Cloud Application Administrator** instead.
-3. **Create a fine-grained GitHub personal access token** limited to this repository, with repository permissions **Secrets**, **Environments** and **Administration** set to *Read and write*.
-4. **Add repository secrets** (*Settings → Secrets and variables → Actions*):
+   | Name | Kind | Value |
+   | --- | --- | --- |
+   | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | Repository secret | The deploy identity |
+   | `SHARED_RESOURCE_GROUP` | Variable | The registry's resource group |
+   | `SHARED_ACR_NAME` | Variable | The registry's name |
 
-   | Secret | Value |
-   | --- | --- |
-   | `BOOTSTRAP_AZURE_CLIENT_ID` | Bootstrap app's Application (client) ID |
-   | `BOOTSTRAP_AZURE_CLIENT_SECRET` | Bootstrap client secret value |
-   | `BOOTSTRAP_AZURE_TENANT_ID` | Directory (tenant) ID |
-   | `BOOTSTRAP_AZURE_SUBSCRIPTION_ID` | Target subscription ID |
-   | `BOOTSTRAP_GH_TOKEN` | The personal access token |
-
-5. Run **Actions → Bootstrap Azure (one-time) → Run workflow**. It creates the `monobank-github-<owner>` deployment identity (Contributor on the subscription, OIDC trust limited to this repository's `production` environment), writes the three `AZURE_*` secrets, creates the `production` environment, and, by default, provisions the shared infrastructure from `infra/main.bicep`. The app itself is deployed by the deploy workflow.
-6. Push to `main` or run the deploy workflow to ship the app.
-
-Once it succeeds, **delete the bootstrap client secret and the `BOOTSTRAP_*` secrets/PAT**. Day-to-day deployments use only the passwordless OIDC identity. The workflow is idempotent if you need to re-run it later.
-
-#### Option B: run the script from a workstation
-
-With Azure CLI and GitHub CLI installed and signed in (`az login`, `gh auth login`):
-
-```bash
-./infra/bootstrap-azure.sh awaisi/MonoBank <subscription-id>
-```
-
-or, in PowerShell:
-
-```powershell
-./infra/bootstrap-azure.ps1 -GitHubOwner awaisi -Repository MonoBank -SubscriptionId <subscription-id>
-```
-
-You need permission to create app registrations, role assignments, repository secrets, and environments.
-
-For tighter least privilege, run the first deployment with Contributor at subscription scope, then replace it with a custom role restricted to the generated resource group while retaining permission to execute subscription-scope deployments.
+Until `AZURE_CLIENT_ID` exists, pushes to `main` build and test but skip deployment.
 
 ### Custom domain (Cloudflare)
 
@@ -279,8 +251,8 @@ Every pull request to `main` runs steps 1–2 (no deploy), so problems show up b
 1. Checks out the repository and uses Node.js 22.
 2. Runs syntax checks, all tests, the 100% line-coverage gate on the core modules, and the Playwright browser tests.
 3. Signs into Azure with OIDC.
-4. Deploys the shared infrastructure in `infra/main.bicep` (resource group, registry, Log Analytics, Container Apps environment) idempotently.
-5. Builds the container image, pushes it to the registry tagged with the commit SHA, and deploys the container app with that image.
+4. Deploys the shared infrastructure in `infra/main.bicep` (resource group, Log Analytics, Container Apps environment, game storage) idempotently.
+5. Builds the container image, pushes it to the shared registry tagged with the commit SHA, and deploys the container app with that image.
 6. Before deploying, creates a **persistence probe** game on the running app (once it reports file storage).
 7. Polls `/health` on both URLs until the new revision reports `"storage": "file"`, then checks that the probe game survived the deploy. Either failure fails the run.
 
